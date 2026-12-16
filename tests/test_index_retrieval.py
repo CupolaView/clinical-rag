@@ -89,6 +89,44 @@ def test_embed_corpus_shards_and_resumes(tmp_path):
     assert meta["chunks"] == 5 and meta["tokens_total"] > 0
 
 
+class FlakyBedrock(FakeBedrock):
+    """Fails the first `fails` calls with the given Bedrock error code."""
+
+    def __init__(self, fails, code="ModelErrorException"):
+        super().__init__()
+        self.fails, self.code = fails, code
+
+    def invoke_model(self, **kw):
+        if self.fails > 0:
+            self.fails -= 1
+            err = Exception("boom")
+            err.response = {"Error": {"Code": self.code}}
+            raise err
+        return super().invoke_model(**kw)
+
+
+def test_transient_bedrock_errors_are_retried():
+    emb = TitanEmbedder(FlakyBedrock(fails=3), "m", 4)
+    waits = []
+    emb.sleep = waits.append
+    vec, _ = emb.embed("gait")
+    assert len(vec) == 4 and waits == [1, 2, 4]
+
+
+def test_persistent_or_non_retryable_errors_raise_with_chunk_id(tmp_path):
+    from index import embed as E
+
+    emb = TitanEmbedder(FlakyBedrock(fails=99), "m", 4)
+    emb.sleep = lambda s: None
+    with pytest.raises(RuntimeError, match="PMC9:0000 after"):
+        emb.embed_many(["a", "b"], workers=1, ids=["PMC9:0000", "PMC9:0001"])
+    bad = TitanEmbedder(FlakyBedrock(fails=1, code="ValidationException"), "m", 4)
+    bad.sleep = lambda s: pytest.fail("must not retry a validation error")
+    with pytest.raises(Exception, match="boom"):
+        bad.embed("x")
+    assert E.MAX_TRIES >= 5
+
+
 # ------------------------------------------------------------------ metrics (no database)
 def test_score_question():
     from eval.retrieval_eval import score_question

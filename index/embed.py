@@ -33,22 +33,48 @@ from index.config import bedrock_runtime, settings  # noqa: E402
 # pricing page for your region; this is only used to print an estimate.
 PRICE_PER_1K_TOKENS = 0.00002
 MAX_CHARS = 25_000  # Titan v2 accepts up to 8,192 tokens; this keeps dense tables safely under it
+# Bedrock errors that are worth retrying. Throttling is already retried by botocore; these are not.
+RETRYABLE = ("ModelErrorException", "ModelTimeoutException", "ServiceUnavailableException",
+             "InternalServerException", "ThrottlingException", "ModelNotReadyException")
+MAX_TRIES = 6
 
 
 class TitanEmbedder:
     def __init__(self, client, model_id: str, dims: int):
         self.client, self.model_id, self.dims = client, model_id, dims
 
-    def embed(self, text: str) -> tuple[list[float], int]:
+    sleep = staticmethod(time.sleep)  # replaced in tests
+
+    def _call(self, text: str) -> tuple[list[float], int]:
         body = json.dumps({"inputText": text[:MAX_CHARS], "dimensions": self.dims, "normalize": True})
         resp = self.client.invoke_model(modelId=self.model_id, body=body,
                                         contentType="application/json", accept="application/json")
         out = json.loads(resp["body"].read())
         return out["embedding"], int(out.get("inputTextTokenCount", 0))
 
-    def embed_many(self, texts: list[str], workers: int = 8) -> tuple[np.ndarray, int]:
+    def embed(self, text: str) -> tuple[list[float], int]:
+        """Embed one text, retrying transient Bedrock errors with exponential backoff (1, 2, 4, 8, 16 s)."""
+        for attempt in range(1, MAX_TRIES + 1):
+            try:
+                return self._call(text)
+            except Exception as e:  # noqa: BLE001 - botocore error classes are generated at runtime
+                code = getattr(e, "response", {}).get("Error", {}).get("Code") or type(e).__name__
+                if code not in RETRYABLE or attempt == MAX_TRIES:
+                    raise
+                self.sleep(2 ** (attempt - 1))
+        raise AssertionError("unreachable")
+
+    def embed_many(self, texts: list[str], workers: int = 8, ids: list[str] | None = None) -> tuple[np.ndarray, int]:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(self.embed, texts))  # keeps input order
+            futures = [pool.submit(self.embed, t) for t in texts]
+            results = []
+            for i, f in enumerate(futures):  # keeps input order
+                try:
+                    results.append(f.result())
+                except Exception as e:
+                    who = ids[i] if ids else f"text #{i}"
+                    raise RuntimeError(f"embedding failed for {who} after {MAX_TRIES} tries: {e}. "
+                                       "Finished shards are saved; re-run the same command to resume.") from e
         vecs = np.asarray([r[0] for r in results], dtype=np.float32)
         return vecs, sum(r[1] for r in results)
 
@@ -88,7 +114,7 @@ def embed_corpus(chunks: Path, out: Path, embedder: TitanEmbedder, shard_size: i
         if shard_done(out, n, ids, embedder.dims):
             skipped += 1
             continue
-        vecs, used = embedder.embed_many([t for _, t in part], workers)
+        vecs, used = embedder.embed_many([t for _, t in part], workers, ids)
         npy, idf = shard_paths(out, n)
         np.save(npy.with_suffix(".tmp.npy"), vecs)
         npy.with_suffix(".tmp.npy").replace(npy)
