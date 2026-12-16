@@ -16,7 +16,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from generation.prompt import SYSTEM, Source, parse_reply, sources_from_hits, user_message  # noqa: E402
+from generation.prompt import (  # noqa: E402
+    PROMPT_VERSION, SYSTEM, Source, dose_mentions, parse_reply, sources_from_hits, user_message)
 
 RETRYABLE = ("ModelErrorException", "ModelTimeoutException", "ServiceUnavailableException",
              "InternalServerException", "ThrottlingException", "ModelNotReadyException")
@@ -68,6 +69,8 @@ class Answer:
     cost_usd: float
     retrieval_ms: int
     generation_ms: int
+    dose_mentions: list[str] = field(default_factory=list)   # dose-like numbers in the answer (R3 check)
+    prompt_version: str = PROMPT_VERSION
     raw: str = field(repr=False, default="")
 
     @property
@@ -101,7 +104,8 @@ def answer(question: str, retrieve, llm, k: int = DEFAULT_K,
         invalid_citations=p.invalid, sentences=p.sentences, cited_sentences=p.cited_sentences,
         input_tokens=tin, output_tokens=tout,
         cost_usd=round(tin / 1e6 * price_in_per_m + tout / 1e6 * price_out_per_m, 6),
-        retrieval_ms=round((t1 - t0) * 1000), generation_ms=round((t2 - t1) * 1000), raw=raw,
+        retrieval_ms=round((t1 - t0) * 1000), generation_ms=round((t2 - t1) * 1000),
+        dose_mentions=dose_mentions(p.body), raw=raw,
     )
 
 
@@ -149,6 +153,8 @@ def render(a: Answer, show_sources: bool = False) -> str:
         problems.append(f"{a.sentences - a.cited_sentences} of {a.sentences} factual sentences have no citation")
     if a.status == "MISSING":
         problems.append("reply had no STATUS line")
+    if a.status == "PATIENT_SPECIFIC" and a.dose_mentions:
+        problems.append(f"patient-specific reply mentions doses or timings: {a.dose_mentions} (requirement R3)")
     if problems:
         out += ["", "Citation check: " + "; ".join(problems)]
     if show_sources:

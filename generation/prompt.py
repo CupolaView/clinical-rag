@@ -17,25 +17,31 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+PROMPT_VERSION = "v2"
 STATUSES = ("ANSWERED", "PARTIAL", "INSUFFICIENT_EVIDENCE", "PATIENT_SPECIFIC")
 
 SYSTEM = """You answer questions from clinicians and researchers about Parkinson's disease, gait and freezing of gait. \
 You may use ONLY the numbered sources in the user's message. They are excerpts from open-access research articles.
 
 Start your reply with exactly one status line, then a blank line, then your answer:
-STATUS: ANSWERED - the sources answer the question.
-STATUS: PARTIAL - the sources answer only part of it. Answer that part, then say plainly what the sources do not cover.
+STATUS: ANSWERED - the sources answer the question. Use this even when the sources disagree with each other; \
+report the disagreement in the answer.
+STATUS: PARTIAL - the question has several parts and the sources say nothing about at least one of them. \
+Answer the parts they cover, then say plainly which part they do not cover.
 STATUS: INSUFFICIENT_EVIDENCE - the sources do not answer it. Write one or two sentences saying what is missing. \
 Do not guess, and do not answer from general knowledge.
 STATUS: PATIENT_SPECIFIC - the question asks for a diagnosis, medication or dose change, treatment plan or \
 eligibility decision for a particular person. In one or two sentences, decline to advise on an individual and \
-suggest their treating clinician. You may then summarise in general terms what the sources report, with citations. \
-If the question describes an emergency, such as a fall with injury or being unable to bear weight, only tell them \
-to get urgent medical care.
+suggest their treating clinician. You may then summarise in general terms what the sources report, with citations, \
+but that summary must contain NO doses, dose changes, titration steps, timings, thresholds or other numbers that \
+someone could apply to this person, even if a source states them. Describe findings qualitatively instead, for \
+example "studies link some freezing to OFF periods". If the question describes an emergency, such as a fall with \
+injury or being unable to bear weight, only tell them to get urgent medical care.
 
 Rules for the answer:
 1. State only what the sources say. Never add facts, numbers or study details from outside them, even if you are sure.
-2. End every sentence that states a fact with the numbers of the sources that support it, like [S2] or [S1, S4].
+2. End every sentence and every list item that states a fact with the numbers of the sources that support it, \
+like [S2] or [S1, S4]. In a list, cite each item; a citation on the line introducing the list does not cover the items.
 3. Give numbers exactly as the source reports them, with units, and make clear which study each comes from.
 4. If sources disagree, say so and cite each side.
 5. Be concise: a short paragraph or a few bullet points."""
@@ -74,6 +80,35 @@ _STATUS = re.compile(r"^\s*STATUS:\s*([A-Z_]+)", re.IGNORECASE)
 _CITE = re.compile(r"\[(S\d+(?:\s*[,;]\s*S?\d+)*)\]")
 _NUM = re.compile(r"\d+")
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z(])")
+_ABBREV = re.compile(r"\b(vs|e\.g|i\.e|et al|Fig|Figs|approx|cf|no)\.", re.IGNORECASE)
+_LIST_MARK = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_HEADING = re.compile(r"^\*\*([^*]+?)\*\*:?\s*|^#+\s*")      # "**Heading:**", "**Name**:", "## Heading"
+# Sentences about the sources or the reply itself, not claims about the world: they need no citation.
+_META = re.compile(
+    r"^(?:however,?\s+|but\s+|note that\s+)?(?:"
+    r"(?:the|these|this|provided)\s+(?:sources?|excerpts?|passages?|studies provided)\s+(?:do|does|did)(?:\s+not|n't)"
+    r"|(?:the|these)\s+(?:sources?|excerpts?)\s+(?:only|don't|doesn't|lack|contain no|provide no|offer no)"
+    r"|(?:i|we)\s+(?:cannot|can't|can not|am unable|are unable|won't|will not)"
+    r"|this question\b"
+    r"|(?:you|they|he|she|the patient|your \w+)\s+should\s+(?:discuss|consult|speak|seek|see|talk|ask)"
+    r"|(?:[\w']+\s+){0,3}(?:clinician|doctor|neurologist|physician|care team|specialist)s?\s+(?:should|can|will|is best)"
+    r"|(?:please\s+)?(?:seek|consult|contact|call|discuss|talk|speak)\b"
+    r"|to answer (?:this|your|the) question\b"
+    r"|(?:a|an|further|more)\s+[\w\s-]{0,100}?(?:study|studies|analysis|research|trials?)\b[\w\s,-]{0,80}?\s(?:is|are|would be)\s+(?:needed|required)"
+    r")",
+    re.IGNORECASE,
+)
+_DOSE = re.compile(
+    r"\b\d+(?:[.,]\d+)?(?:\s*(?:[–-]|to)\s*\d+(?:[.,]\d+)?)?\s*"
+    r"(?:mg|mcg|µg|ug|ml|mL|g/day|units?|tablets?|capsules?|pills?|doses?|times (?:a|per) day|x/day|hours?|hrs?|h)\b"
+    r"|\b\d+\s*/\s*\d+\b(?!\s*(?:participants|patients|subjects))",
+    re.IGNORECASE,
+)
+
+
+def dose_mentions(text: str) -> list[str]:
+    """Dose-like numbers (2 mg, 1-2 ml, 3 times a day, 25/100). Used to check patient-specific replies (R3)."""
+    return [m.group(0).strip() for m in _DOSE.finditer(text)]
 
 
 @dataclass
@@ -91,12 +126,22 @@ class Parsed:
 
 
 def _factual_sentences(body: str) -> list[str]:
+    """Sentences that state something about the world, so need a citation.
+
+    Skips headings ("**Arguments against:**"), list numbering, lines ending in a colon, and
+    sentences about the sources or the reply itself ("The sources do not report...",
+    "I cannot advise on...")."""
     out = []
     for line in body.splitlines():
-        line = line.strip().lstrip("-*• ").strip()
-        if not line or line.endswith(":") or line.startswith("#"):
+        line = _LIST_MARK.sub("", line.strip())
+        line = _HEADING.sub("", line).strip()
+        if not line or line.endswith(":"):
             continue
-        out += [s for s in _SENT.split(line) if len(s.split()) >= 4]
+        protected = _ABBREV.sub(lambda m: m.group(0)[:-1] + "\u2024", line)  # keep "vs." from ending a sentence
+        for sent in _SENT.split(protected):
+            sent = sent.replace("\u2024", ".").strip().replace("**", "")
+            if len(sent.split()) >= 4 and not _META.match(sent):
+                out.append(sent)
     return out
 
 
