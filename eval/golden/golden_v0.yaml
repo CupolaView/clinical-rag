@@ -41,7 +41,14 @@ questions:
     sources:
       - pmcid: PMC5557770
         section: "Materials and Methods → Data Processing (Table 3)"
+      - pmcid: PMC5557770
+        section: "Materials and Methods → Data Processing"
     difficulty: easy
+    notes: >-
+      Gold-label correction, Dec 16 2026: added the Data Processing text as a second source. Its paragraph lists the
+      same features and what each quantifies (turns, symmetry, amplitude, frequency content), so it answers the
+      question as fully as Table 3. Found when hybrid retrieval ranked it 3rd and was scored a miss. Question and
+      reference answer unchanged.
   - id: factual_answerable_03
     question: "According to a deep-learning study that scored Freezing of Gait from 3D motion-capture recordings, how is Freezing of Gait currently rated in clinical practice and research, and what approaches had earlier work proposed for rating it from walking (kinematic) data?"
     type: factual
