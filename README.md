@@ -2,13 +2,13 @@
 
 Retrieval-augmented question answering over Parkinson's gait and freezing-of-gait literature (PMC Open Access subset), built on AWS Bedrock and pgvector, with a published evaluation report.
 
-**Status:** Week 1, ingest. The golden set (18 questions) was frozen on Nov 17, 2026, before any retrieval code existed.
+**Status:** Week 2, index and retrieval. The golden set (18 questions) was frozen on Nov 17, 2026, before any retrieval code existed.
 
 | Folder | Purpose |
 |---|---|
 | `ingest/` | select → download → parse JATS XML → section-aware chunks |
-| `index/` | Titan v2 embeddings → RDS PostgreSQL + pgvector |
-| `retrieval/` | vector, lexical, fusion, rerank |
+| `index/` | Titan v2 embeddings → PostgreSQL + pgvector (Docker locally, RDS for the demo) |
+| `retrieval/` | vector (pgvector), BM25 keyword, RRF fusion, rerank |
 | `generation/` | prompts, citation enforcement, refusal |
 | `eval/` | golden set, validator, RAGAS harness, `results/` |
 | `api/`, `ui/` | FastAPI and Streamlit (January) |
@@ -43,6 +43,17 @@ python eval/check_gold_sections.py eval/golden/golden_v0.yaml data/processed/v1/
 ```
 
 Both ingest scripts are safe to re-run: the download skips files already present with the right checksum.
+
+Index and evaluate retrieval (Week 2):
+
+```bash
+docker compose up -d                       # local Postgres + pgvector (settings from .env)
+python index/embed.py --limit 200          # trial: about a cent of Bedrock usage
+python index/embed.py --s3 s3://gaurav-mlops-us-west-2/clinical-rag/embeddings/v1/titan-v2-1024
+python index/load.py --recreate            # table + HNSW index, then the BM25 keyword index
+python retrieval/search.py "Which features were used to detect pre-FOG gait from IMUs?"
+python eval/retrieval_eval.py              # recall@k and MRR for vector, BM25 and hybrid
+```
 
 See `docs/design-decisions.md` for scope, requirements, and evaluation targets.
 
