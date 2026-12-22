@@ -8,4 +8,7 @@ psycopg[binary]>=3.1
 pgvector>=0.3
 bm25s==0.2.13
 PyStemmer==2.2.0.3
-# Added as each stage lands: ragas, fastapi, streamlit
+# Week 3: evaluation (RAGAS judge = Claude on Bedrock through the Anthropic SDK)
+ragas==0.4.4
+anthropic[bedrock]>=0.40
+# Added as each stage lands: fastapi, streamlit

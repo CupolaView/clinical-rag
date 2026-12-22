@@ -65,6 +65,13 @@ python eval/answer_eval.py        # all 18 golden questions; read eval/results/a
 Each reply starts with a status (ANSWERED, PARTIAL, INSUFFICIENT_EVIDENCE or PATIENT_SPECIFIC) and cites
 every factual sentence as [S1], [S2]..., mapped to the paper and section it came from.
 
+Judge the answers with RAGAS (faithfulness, answer relevancy, context precision and recall), using
+Claude Sonnet on Bedrock as the judge. It scores a saved run, so it never regenerates answers:
+
+```bash
+python eval/ragas_eval.py         # newest eval/results/answers_*.json; judge calls are cached in data/ragas_cache
+```
+
 See `docs/design-decisions.md` for scope, requirements, and evaluation targets.
 
 **Not medical advice.** This is a literature research tool. It does not give patient-specific guidance.
