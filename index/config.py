@@ -35,6 +35,7 @@ class Settings:
     llm_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     llm_price_in_per_m: float = 1.0    # USD per million input tokens (Claude Haiku 4.5)
     llm_price_out_per_m: float = 5.0   # USD per million output tokens
+    rerank_model_id: str = "cohere.rerank-v3-5:0"
 
 
 def settings() -> Settings:
@@ -58,6 +59,7 @@ def settings() -> Settings:
         llm_model_id=env("BEDROCK_LLM_MODEL_ID") or "us.anthropic.claude-haiku-4-5-20251001-v1:0",
         llm_price_in_per_m=float(env("LLM_PRICE_IN_PER_M") or 1.0),
         llm_price_out_per_m=float(env("LLM_PRICE_OUT_PER_M") or 5.0),
+        rerank_model_id=env("BEDROCK_RERANK_MODEL_ID") or "cohere.rerank-v3-5:0",
     )
 
 

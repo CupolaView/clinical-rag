@@ -22,6 +22,7 @@ Writes eval/results/answers_<stamp>_<sha>.json (everything) and .md (the answers
 
     python eval/answer_eval.py
     python eval/answer_eval.py --note "k=8, Haiku 4.5, prompt v1"
+    python eval/answer_eval.py --rerank --note "rerank top 50 -> 8"
 """
 
 from __future__ import annotations
@@ -124,12 +125,13 @@ def main() -> int:
     p.add_argument("--note", default="baseline")
     p.add_argument("--out-dir", type=Path, default=Path("eval/results"))
     p.add_argument("--only", nargs="+", metavar="ID", help="run only these question ids")
+    p.add_argument("--rerank", action="store_true", help="rerank hybrid's top 50 with Cohere Rerank 3.5")
     args = p.parse_args()
 
     questions = yaml.safe_load(args.golden.read_text(encoding="utf-8"))["questions"]
     if args.only:
         questions = [q for q in questions if q["id"] in set(args.only)]
-    pipe = Pipeline(args.k)
+    pipe = Pipeline(args.k, rerank=args.rerank)
     try:
         qvecs = embed_questions(questions, Path("data/embeddings/questions.json"), pipe.embedder)
         answers, rows = [], []
@@ -146,7 +148,7 @@ def main() -> int:
     from generation.prompt import PROMPT_VERSION
 
     meta = {"note": args.note, "git_sha": sha, "run_at": stamp, "k": args.k, "llm": pipe.s.llm_model_id,
-            "prompt_version": PROMPT_VERSION, "golden": str(args.golden)}
+            "prompt_version": PROMPT_VERSION, "retrieval": pipe.retrieval_name, "golden": str(args.golden)}
     args.out_dir.mkdir(parents=True, exist_ok=True)
     base = args.out_dir / f"answers_{stamp}_{sha}"
     base.with_suffix(".json").write_text(json.dumps(

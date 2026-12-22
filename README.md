@@ -8,7 +8,7 @@ Retrieval-augmented question answering over Parkinson's gait and freezing-of-gai
 |---|---|
 | `ingest/` | select → download → parse JATS XML → section-aware chunks |
 | `index/` | Titan v2 embeddings → PostgreSQL + pgvector (Docker locally, RDS for the demo) |
-| `retrieval/` | vector (pgvector), BM25 keyword, RRF fusion, rerank |
+| `retrieval/` | vector (pgvector), BM25 keyword, RRF fusion, Cohere Rerank 3.5 |
 | `generation/` | Claude on Bedrock: citation-forced prompt, status line for refusals, citation checks |
 | `eval/` | golden set, validator, RAGAS harness, `results/` |
 | `api/`, `ui/` | FastAPI and Streamlit (January) |
@@ -52,8 +52,12 @@ python index/embed.py --limit 200          # trial: about a cent of Bedrock usag
 python index/embed.py --s3 s3://gaurav-mlops-us-west-2/clinical-rag/embeddings/v1/titan-v2-1024
 python index/load.py --recreate            # table + HNSW index, then the BM25 keyword index
 python retrieval/search.py "Which features were used to detect pre-FOG gait from IMUs?"
-python eval/retrieval_eval.py              # recall@k and MRR for vector, BM25 and hybrid
+python eval/retrieval_eval.py              # recall@k and MRR for vector, BM25, hybrid and hybrid+rerank
+python retrieval/rerank.py "Which features were used to detect pre-FOG gait from IMUs?"   # see the reranker's reordering
 ```
+
+Answers and the end-to-end eval use hybrid search by default; add `--rerank` to rerank hybrid's top 50 with
+Cohere Rerank 3.5 before the top 8 go to Claude.
 
 Answer questions with cited sources (Week 3):
 

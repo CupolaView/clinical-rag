@@ -3,6 +3,7 @@
     vector   cosine similarity between the question's Titan embedding and each chunk (HNSW in pgvector)
     lexical  BM25 over title + section + text (retrieval/bm25.py); chunk details read from Postgres
     hybrid   reciprocal rank fusion of the two lists: score = sum of 1 / (60 + rank)
+    rerank   hybrid's top 50 reordered by Cohere Rerank 3.5 (retrieval/rerank.py)
 
 Each returns a list of Hit, best first.
 
@@ -81,6 +82,11 @@ def rrf(lists: list[list[Hit]], k: int = 20, rrf_k: int = RRF_K) -> list[Hit]:
 
 def hybrid_search(conn, query: str, query_vec, k: int = 20, depth: int = 50, index=None) -> list[Hit]:
     return rrf([vector_search(conn, query_vec, depth), lexical_search(conn, query, depth, index)], k)
+
+
+def reranked_search(conn, query: str, query_vec, k: int, reranker, candidates: int = 50, index=None) -> list[Hit]:
+    """Hybrid search for `candidates` chunks, then keep the reranker's top k."""
+    return reranker.rerank(query, hybrid_search(conn, query, query_vec, candidates, index=index), k)
 
 
 def main() -> int:

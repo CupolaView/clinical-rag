@@ -11,7 +11,8 @@ as eval/check_gold_sections.py (paper + section path, or paper + table/figure la
 Each is averaged over questions. Results are written to eval/results/ (git-ignored);
 paste the printed changelog row into docs/metric-changelog.md.
 
-    python eval/retrieval_eval.py
+    python eval/retrieval_eval.py                      # vector, lexical, hybrid and hybrid+rerank
+    python eval/retrieval_eval.py --no-rerank          # skip the reranker (no Cohere calls)
     python eval/retrieval_eval.py --note "chunk size 300 words, title+section prefix"
 """
 
@@ -124,6 +125,7 @@ def main() -> int:
     p.add_argument("--golden", type=Path, default=Path("eval/golden/golden_v0.yaml"))
     p.add_argument("--note", default="baseline", help="what changed, for the changelog row")
     p.add_argument("--out-dir", type=Path, default=Path("eval/results"))
+    p.add_argument("--no-rerank", action="store_true", help="skip the Cohere reranker")
     args = p.parse_args()
 
     s = settings()
@@ -135,6 +137,12 @@ def main() -> int:
         "lexical": lambda c, q, v, k: lexical_search(c, q, k),
         "hybrid": lambda c, q, v, k: hybrid_search(c, q, v, k),
     }
+    if not args.no_rerank:
+        from retrieval.rerank import CohereReranker
+        from retrieval.search import reranked_search
+
+        reranker = CohereReranker(bedrock_runtime(s), s.rerank_model_id)
+        retrievers["hybrid+rerank"] = lambda c, q, v, k: reranked_search(c, q, v, k, reranker)
     with psycopg.connect(s.pg_conninfo) as conn:
         register_vector(conn)
         result = run(conn, questions, qvecs, retrievers)
@@ -148,8 +156,9 @@ def main() -> int:
     out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
     print_report(result, len(questions))
-    h = result["summary"]["hybrid"]
-    print(f"\nwrote {out}\nchangelog row (hybrid):\n"
+    best = "hybrid+rerank" if "hybrid+rerank" in result["summary"] else "hybrid"
+    h = result["summary"][best]
+    print(f"\nwrote {out}\nchangelog row ({best}):\n"
           f"| {dt.date.today()} | {args.note} ({sha}) | {h['source_recall@10']:.2f} | {h['mrr']:.2f} | | | | | |")
     return 0
 

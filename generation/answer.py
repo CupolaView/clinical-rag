@@ -112,7 +112,7 @@ def answer(question: str, retrieve, llm, k: int = DEFAULT_K,
 class Pipeline:
     """Everything wired up from .env: Postgres, BM25, Titan for the question, Claude for the answer."""
 
-    def __init__(self, k: int = DEFAULT_K):
+    def __init__(self, k: int = DEFAULT_K, rerank: bool = False):
         import psycopg
         from pgvector.psycopg import register_vector
 
@@ -126,11 +126,22 @@ class Pipeline:
         self.conn = psycopg.connect(self.s.pg_conninfo)  # not autocommit: search uses SET LOCAL
         register_vector(self.conn)
         self.k = k
+        self.reranker = None
+        if rerank:
+            from retrieval.rerank import CohereReranker
+
+            self.reranker = CohereReranker(client, self.s.rerank_model_id)
+
+    @property
+    def retrieval_name(self) -> str:
+        return "hybrid+rerank" if self.reranker else "hybrid"
 
     def retrieve(self, question: str, k: int, query_vec=None):
-        from retrieval.search import hybrid_search
+        from retrieval.search import hybrid_search, reranked_search
 
         vec = query_vec if query_vec is not None else self.embedder.embed(question)[0]
+        if self.reranker:
+            return reranked_search(self.conn, question, vec, k, self.reranker)
         return hybrid_search(self.conn, question, vec, k)
 
     def ask(self, question: str, query_vec=None) -> Answer:
@@ -169,8 +180,9 @@ def main() -> int:
     p.add_argument("question")
     p.add_argument("--k", type=int, default=DEFAULT_K, help="chunks given to the model")
     p.add_argument("--show-sources", action="store_true", help="also list every retrieved chunk")
+    p.add_argument("--rerank", action="store_true", help="rerank hybrid's top 50 with Cohere Rerank 3.5")
     args = p.parse_args()
-    pipe = Pipeline(args.k)
+    pipe = Pipeline(args.k, rerank=args.rerank)
     try:
         print(render(pipe.ask(args.question), args.show_sources))
     finally:
