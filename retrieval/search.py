@@ -4,6 +4,7 @@
     lexical  BM25 over title + section + text (retrieval/bm25.py); chunk details read from Postgres
     hybrid   reciprocal rank fusion of the two lists: score = sum of 1 / (60 + rank)
     rerank   hybrid's top 50 reordered by Cohere Rerank 3.5 (retrieval/rerank.py)
+    decomposed  one hybrid + rerank search per study a question names (retrieval/decompose.py)
 
 Each returns a list of Hit, best first.
 

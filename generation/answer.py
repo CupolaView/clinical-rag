@@ -1,7 +1,9 @@
-"""Answer a question: hybrid retrieval, then Claude on Bedrock with forced citations.
+"""Answer a question: hybrid retrieval + Cohere rerank, then Claude on Bedrock with forced citations.
 
     python generation/answer.py "How did laser cues affect gait in people with freezing of gait?"
     python generation/answer.py "..." --k 8 --show-sources
+    python generation/answer.py "..." --no-rerank        # plain hybrid search (no Cohere call)
+    python generation/answer.py "..." --decompose        # one search per study the question names
 
 Prints the status (ANSWERED, PARTIAL, INSUFFICIENT_EVIDENCE or PATIENT_SPECIFIC), the
 answer, the sources it cited with links, any citation problems, latency and cost.
@@ -70,6 +72,7 @@ class Answer:
     retrieval_ms: int
     generation_ms: int
     dose_mentions: list[str] = field(default_factory=list)   # dose-like numbers in the answer (R3 check)
+    subqueries: list[str] = field(default_factory=list)      # search queries used, when the question was split
     prompt_version: str = PROMPT_VERSION
     raw: str = field(repr=False, default="")
 
@@ -112,7 +115,7 @@ def answer(question: str, retrieve, llm, k: int = DEFAULT_K,
 class Pipeline:
     """Everything wired up from .env: Postgres, BM25, Titan for the question, Claude for the answer."""
 
-    def __init__(self, k: int = DEFAULT_K, rerank: bool = False):
+    def __init__(self, k: int = DEFAULT_K, rerank: bool = True, decompose: bool = False):
         import psycopg
         from pgvector.psycopg import register_vector
 
@@ -131,22 +134,44 @@ class Pipeline:
             from retrieval.rerank import CohereReranker
 
             self.reranker = CohereReranker(client, self.s.rerank_model_id)
+        self.decomposer = None
+        if decompose:
+            from index.config import REPO
+            from retrieval.decompose import Decomposer
+
+            self.decomposer = Decomposer(ClaudeOnBedrock(client, self.s.llm_model_id, max_tokens=400),
+                                         REPO / "data" / "embeddings" / "decompositions.json",
+                                         self.s.llm_price_in_per_m, self.s.llm_price_out_per_m)
+        self._last_subqueries: list[str] = []
 
     @property
     def retrieval_name(self) -> str:
-        return "hybrid+rerank" if self.reranker else "hybrid"
+        name = "hybrid+rerank" if self.reranker else "hybrid"
+        return f"decomposed+{name}" if self.decomposer else name
 
     def retrieve(self, question: str, k: int, query_vec=None):
         from retrieval.search import hybrid_search, reranked_search
 
         vec = query_vec if query_vec is not None else self.embedder.embed(question)[0]
+        self._last_subqueries = []
+        if self.decomposer:
+            from retrieval.decompose import decomposed_search
+
+            hits, queries = decomposed_search(self.conn, question, vec, k, self.decomposer,
+                                              lambda t: self.embedder.embed(t)[0], self.reranker)
+            self._last_subqueries = queries if len(queries) > 1 else []
+            return hits
         if self.reranker:
             return reranked_search(self.conn, question, vec, k, self.reranker)
         return hybrid_search(self.conn, question, vec, k)
 
     def ask(self, question: str, query_vec=None) -> Answer:
-        return answer(question, lambda q, k: self.retrieve(q, k, query_vec), self.llm, self.k,
-                      self.s.llm_price_in_per_m, self.s.llm_price_out_per_m)
+        a = answer(question, lambda q, k: self.retrieve(q, k, query_vec), self.llm, self.k,
+                   self.s.llm_price_in_per_m, self.s.llm_price_out_per_m)
+        a.subqueries = self._last_subqueries
+        if self.decomposer:   # the split is one more Haiku call; count it in the question's cost
+            a.cost_usd = round(a.cost_usd + self.decomposer.last_cost_usd, 6)
+        return a
 
     def close(self):
         self.conn.close()
@@ -154,6 +179,8 @@ class Pipeline:
 
 def render(a: Answer, show_sources: bool = False) -> str:
     out = [f"STATUS: {a.status}", "", a.text, ""]
+    if a.subqueries:
+        out = ["Searched as:"] + [f"  {i}. {q}" for i, q in enumerate(a.subqueries, 1)] + [""] + out
     if a.cited_sources:
         out.append("Cited sources:")
         out += [f"  [S{s.n}] {s.pmcid} | {s.where}\n        {s.title}\n        {s.url}" for s in a.cited_sources]
@@ -180,9 +207,10 @@ def main() -> int:
     p.add_argument("question")
     p.add_argument("--k", type=int, default=DEFAULT_K, help="chunks given to the model")
     p.add_argument("--show-sources", action="store_true", help="also list every retrieved chunk")
-    p.add_argument("--rerank", action="store_true", help="rerank hybrid's top 50 with Cohere Rerank 3.5")
+    p.add_argument("--no-rerank", action="store_true", help="skip Cohere Rerank 3.5 (plain hybrid top k)")
+    p.add_argument("--decompose", action="store_true", help="split multi-study questions into one search each")
     args = p.parse_args()
-    pipe = Pipeline(args.k, rerank=args.rerank)
+    pipe = Pipeline(args.k, rerank=not args.no_rerank, decompose=args.decompose)
     try:
         print(render(pipe.ask(args.question), args.show_sources))
     finally:

@@ -22,7 +22,8 @@ Writes eval/results/answers_<stamp>_<sha>.json (everything) and .md (the answers
 
     python eval/answer_eval.py
     python eval/answer_eval.py --note "k=8, Haiku 4.5, prompt v1"
-    python eval/answer_eval.py --rerank --note "rerank top 50 -> 8"
+    python eval/answer_eval.py --no-rerank --note "plain hybrid top 8"
+    python eval/answer_eval.py --decompose --note "query decomposition"
 """
 
 from __future__ import annotations
@@ -125,13 +126,14 @@ def main() -> int:
     p.add_argument("--note", default="baseline")
     p.add_argument("--out-dir", type=Path, default=Path("eval/results"))
     p.add_argument("--only", nargs="+", metavar="ID", help="run only these question ids")
-    p.add_argument("--rerank", action="store_true", help="rerank hybrid's top 50 with Cohere Rerank 3.5")
+    p.add_argument("--no-rerank", action="store_true", help="skip Cohere Rerank 3.5 (plain hybrid top k)")
+    p.add_argument("--decompose", action="store_true", help="split multi-study questions into one search each")
     args = p.parse_args()
 
     questions = yaml.safe_load(args.golden.read_text(encoding="utf-8"))["questions"]
     if args.only:
         questions = [q for q in questions if q["id"] in set(args.only)]
-    pipe = Pipeline(args.k, rerank=args.rerank)
+    pipe = Pipeline(args.k, rerank=not args.no_rerank, decompose=args.decompose)
     try:
         qvecs = embed_questions(questions, Path("data/embeddings/questions.json"), pipe.embedder)
         answers, rows = [], []
@@ -139,7 +141,8 @@ def main() -> int:
             a = pipe.ask(q["question"], qvecs[q["id"]])
             answers.append(a)
             rows.append(score(q, a))
-            print(f"  {q['id']:26s} {a.status:22s} {a.retrieval_ms + a.generation_ms:>6} ms", flush=True)
+            split = f"  ({len(a.subqueries)} sub-queries)" if a.subqueries else ""
+            print(f"  {q['id']:26s} {a.status:22s} {a.retrieval_ms + a.generation_ms:>6} ms{split}", flush=True)
     finally:
         pipe.close()
 

@@ -11,8 +11,9 @@ as eval/check_gold_sections.py (paper + section path, or paper + table/figure la
 Each is averaged over questions. Results are written to eval/results/ (git-ignored);
 paste the printed changelog row into docs/metric-changelog.md.
 
-    python eval/retrieval_eval.py                      # vector, lexical, hybrid and hybrid+rerank
-    python eval/retrieval_eval.py --no-rerank          # skip the reranker (no Cohere calls)
+    python eval/retrieval_eval.py                      # vector, lexical, hybrid, hybrid+rerank, decomposed+rerank
+    python eval/retrieval_eval.py --no-rerank          # skip the reranker and decomposition (no Cohere calls)
+    python eval/retrieval_eval.py --no-decompose       # skip decomposition (no Claude calls)
     python eval/retrieval_eval.py --note "chunk size 300 words, title+section prefix"
 """
 
@@ -125,7 +126,8 @@ def main() -> int:
     p.add_argument("--golden", type=Path, default=Path("eval/golden/golden_v0.yaml"))
     p.add_argument("--note", default="baseline", help="what changed, for the changelog row")
     p.add_argument("--out-dir", type=Path, default=Path("eval/results"))
-    p.add_argument("--no-rerank", action="store_true", help="skip the Cohere reranker")
+    p.add_argument("--no-rerank", action="store_true", help="skip the Cohere reranker (and decomposition)")
+    p.add_argument("--no-decompose", action="store_true", help="skip query decomposition")
     args = p.parse_args()
 
     s = settings()
@@ -143,6 +145,16 @@ def main() -> int:
 
         reranker = CohereReranker(bedrock_runtime(s), s.rerank_model_id)
         retrievers["hybrid+rerank"] = lambda c, q, v, k: reranked_search(c, q, v, k, reranker)
+        if not args.no_decompose:
+            from generation.answer import ClaudeOnBedrock
+            from retrieval.decompose import Decomposer, decomposed_search
+
+            decomposer = Decomposer(ClaudeOnBedrock(bedrock_runtime(s), s.llm_model_id, max_tokens=400),
+                                    Path("data/embeddings/decompositions.json"),
+                                    s.llm_price_in_per_m, s.llm_price_out_per_m)
+            sub_embed = lambda t: embedder.embed(t)[0]  # noqa: E731
+            retrievers["decomposed+rerank"] = lambda c, q, v, k: decomposed_search(
+                c, q, v, k, decomposer, sub_embed, reranker)[0]
     with psycopg.connect(s.pg_conninfo) as conn:
         register_vector(conn)
         result = run(conn, questions, qvecs, retrievers)
@@ -156,7 +168,7 @@ def main() -> int:
     out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
     print_report(result, len(questions))
-    best = "hybrid+rerank" if "hybrid+rerank" in result["summary"] else "hybrid"
+    best = next(n for n in ("decomposed+rerank", "hybrid+rerank", "hybrid") if n in result["summary"])
     h = result["summary"][best]
     print(f"\nwrote {out}\nchangelog row ({best}):\n"
           f"| {dt.date.today()} | {args.note} ({sha}) | {h['source_recall@10']:.2f} | {h['mrr']:.2f} | | | | | |")

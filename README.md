@@ -52,12 +52,15 @@ python index/embed.py --limit 200          # trial: about a cent of Bedrock usag
 python index/embed.py --s3 s3://gaurav-mlops-us-west-2/clinical-rag/embeddings/v1/titan-v2-1024
 python index/load.py --recreate            # table + HNSW index, then the BM25 keyword index
 python retrieval/search.py "Which features were used to detect pre-FOG gait from IMUs?"
-python eval/retrieval_eval.py              # recall@k and MRR for vector, BM25, hybrid and hybrid+rerank
+python eval/retrieval_eval.py              # recall@k and MRR: vector, BM25, hybrid, hybrid+rerank, decomposed+rerank
 python retrieval/rerank.py "Which features were used to detect pre-FOG gait from IMUs?"   # see the reranker's reordering
+python retrieval/decompose.py "In the study that ... and the study that ..., how many sensors ...?"   # see a split
 ```
 
-Answers and the end-to-end eval use hybrid search by default; add `--rerank` to rerank hybrid's top 50 with
-Cohere Rerank 3.5 before the top 8 go to Claude.
+Answers and the end-to-end eval rerank hybrid search's top 50 with Cohere Rerank 3.5 before the top 8 go to
+Claude (`--no-rerank` turns it off). `--decompose` adds query decomposition: Claude Haiku splits a question
+that names several studies into one search query per study, each searched and reranked on its own, and the
+results are interleaved so every study gets a share of the top 8. Questions about one study are not split.
 
 Answer questions with cited sources (Week 3):
 
