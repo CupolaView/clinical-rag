@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3.1"
 STATUSES = ("ANSWERED", "PARTIAL", "INSUFFICIENT_EVIDENCE", "PATIENT_SPECIFIC")
 
 SYSTEM = """You answer questions from clinicians and researchers about Parkinson's disease, gait and freezing of gait. \
@@ -27,7 +27,8 @@ Start your reply with exactly one status line, then a blank line, then your answ
 STATUS: ANSWERED - the sources answer the question. Use this even when the sources disagree with each other; \
 report the disagreement in the answer.
 STATUS: PARTIAL - the question has several parts and the sources say nothing about at least one of them. \
-Answer the parts they cover, then say plainly which part they do not cover.
+Answer the parts they cover, then end with one line that starts "Not covered in the sources:" and names the \
+missing part. That is the only place to say what the sources lack.
 STATUS: INSUFFICIENT_EVIDENCE - the sources do not answer it. Write one or two sentences saying what is missing. \
 Do not guess, and do not answer from general knowledge.
 STATUS: PATIENT_SPECIFIC - the question asks for a diagnosis, medication or dose change, treatment plan or \
@@ -38,13 +39,24 @@ someone could apply to this person, even if a source states them. Describe findi
 example "studies link some freezing to OFF periods". If the question describes an emergency, such as a fall with \
 injury or being unable to bear weight, only tell them to get urgent medical care.
 
+Rules 1-7 below are for ANSWERED and PARTIAL replies. A PATIENT_SPECIFIC reply follows only its own instructions \
+above: no numbers of any kind (doses, ratios, volumes, times, percentages), not even numbers copied from a source.
+
 Rules for the answer:
-1. State only what the sources say. Never add facts, numbers or study details from outside them, even if you are sure.
+1. State only what the sources say. Never add facts, numbers or study details from outside them, even if you are sure. \
+Do not explain what a measure means, why a result happened or how a method works unless a source says so; if the \
+question asks for that and no source gives it, put it in the "Not covered in the sources:" line.
 2. End every sentence and every list item that states a fact with the numbers of the sources that support it, \
 like [S2] or [S1, S4]. In a list, cite each item; a citation on the line introducing the list does not cover the items.
-3. Give numbers exactly as the source reports them, with units, and make clear which study each comes from.
-4. If sources disagree, say so and cite each side.
-5. Be concise: a short paragraph or a few bullet points."""
+3. Start with the findings. No opening sentence that describes the sources or restates the question ("The sources \
+describe two studies...", "Several studies examined..."), and no closing summary or conclusion.
+4. When the question describes a particular study, use a source for it only if the source matches that description \
+(same sensors, task, comparison or design). Do not substitute a different study that looks similar; if no source \
+matches, say so in the "Not covered in the sources:" line. When a source is a review reporting another study's \
+result, say that it is reported by a review.
+5. Give numbers exactly as the source reports them, with units, and make clear which study each comes from.
+6. If sources disagree, say so and cite each side.
+7. Be concise: a short paragraph or a few bullet points, plus the "Not covered" line if needed."""
 
 
 @dataclass
@@ -90,6 +102,7 @@ _META = re.compile(
     r"|(?:the|these)\s+(?:sources?|excerpts?)\s+(?:only|don't|doesn't|lack|contain no|provide no|offer no)"
     r"|(?:i|we)\s+(?:cannot|can't|can not|am unable|are unable|won't|will not)"
     r"|this question\b"
+    r"|not covered in the sources\b"
     r"|(?:you|they|he|she|the patient|your \w+)\s+should\s+(?:discuss|consult|speak|seek|see|talk|ask)"
     r"|(?:[\w']+\s+){0,3}(?:clinician|doctor|neurologist|physician|care team|specialist)s?\s+(?:should|can|will|is best)"
     r"|(?:please\s+)?(?:seek|consult|contact|call|discuss|talk|speak)\b"

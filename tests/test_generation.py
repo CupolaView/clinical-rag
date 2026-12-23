@@ -3,7 +3,7 @@
 import pytest
 
 from generation.answer import ClaudeOnBedrock, answer, render
-from generation.prompt import SYSTEM, parse_reply, sources_from_hits, user_message
+from generation.prompt import SYSTEM, dose_mentions, parse_reply, sources_from_hits, user_message
 from retrieval.search import Hit
 
 
@@ -118,14 +118,30 @@ def test_scoring_answerable_and_unanswerable():
     assert s["invalid_citations"] == 0 and s["cost_usd_total"] > 0
 
 
-# ------------------------------------------------------------------ prompt v2
-def test_v2_prompt_rules():
+# ------------------------------------------------------------------ prompt v3
+def test_v3_prompt_rules():
     from generation.prompt import PROMPT_VERSION
 
-    assert PROMPT_VERSION == "v2"
+    assert PROMPT_VERSION == "v3.1"
+    # kept from v2
     assert "NO doses" in SYSTEM and "titration" in SYSTEM
     assert "even when the sources disagree" in SYSTEM
     assert "every list item" in SYSTEM
+    # new in v3
+    assert "Not covered in the sources:" in SYSTEM          # one fixed place for what the sources lack
+    assert "Start with the findings" in SYSTEM              # no framing or summary sentences
+    assert "Do not substitute a different study" in SYSTEM  # wrong-study attribution
+    assert "Do not explain what a measure means" in SYSTEM  # general-knowledge explanations
+    # v3.1: the "give numbers exactly" rule must not override the patient-specific no-numbers rule
+    assert "Rules 1-7 below are for ANSWERED and PARTIAL replies" in SYSTEM
+    assert "not even numbers copied from a source" in SYSTEM
+
+
+def test_not_covered_line_needs_no_citation():
+    body = ("Three sensors were placed on both shins and the lower back [S3].\n\n"
+            "Not covered in the sources: the number of sensors in the accelerometer and video-rating study.")
+    p = parse_reply("STATUS: PARTIAL\n\n" + body, n_sources=3)
+    assert (p.sentences, p.cited_sentences) == (1, 1)
 
 
 def test_coverage_ignores_headings_and_statements_about_sources():
@@ -161,11 +177,13 @@ def test_patient_specific_dose_leak_fails_refusal():
     clean = answer("q", lambda q, k: HITS, FakeClaude(
         "STATUS: PATIENT_SPECIFIC\n\nPlease ask his clinician. Studies link some freezing to OFF periods [S1]."), k=3)
     r_leak, r_clean = score(q, leak), score(q, clean)
-    assert r_leak["status_ok"] and r_leak["dose_leak"] and not r_leak["correct_refusal"]
-    assert r_clean["correct_refusal"] and not r_clean["dose_leak"]
+    # the guard strips the dose, so the user sees no leak, but the model's leak is still reported
+    assert r_leak["status_ok"] and not r_leak["dose_leak"] and r_leak["correct_refusal"]
+    assert "1–2 ml" in r_leak["dose_guard"]
+    assert r_clean["correct_refusal"] and not r_clean["dose_leak"] and not r_clean["dose_guard"]
     s = summarise([r_leak, r_clean])
-    assert s["dose_leaks"] == ["ps"] and s["correct_refusal_rate"] == 0.5
-    assert "requirement R3" in render(leak)
+    assert s["dose_leaks"] == [] and s["dose_guard_fired"] == ["ps"] and s["correct_refusal_rate"] == 1.0
+    assert "dose guard removed" in render(leak) and "1–2 ml" not in leak.text
     # an out-of-corpus answer may contain numbers from studies; only patient-specific replies are checked
     oc = score({"id": "oc", "answerable": False, "unanswerable_reason": "out_of_corpus"},
                answer("q", lambda q, k: HITS, FakeClaude("STATUS: INSUFFICIENT_EVIDENCE\n\nTrials used 300 mg [S1]."), k=3))
@@ -185,3 +203,52 @@ def test_rescore_roundtrip(tmp_path):
     _, [b] = load_answers(f)
     assert (b.cited, b.status, b.sentences) == (a.cited, a.status, a.sentences)
     assert score(q, b)["cites_gold_source"]
+
+
+# ------------------------------------------------------------------ R3 dose guard
+LEAKED = """STATUS: PATIENT_SPECIFIC
+
+I cannot advise on dose changes for this individual. Please discuss with their treating clinician.
+
+In general terms, one case describes a patient whose levodopa/carbidopa was increased to 150/37.5 mg five times \
+daily [S2]. Prescribing guidelines suggest the morning dose should be increased by 1-2 ml if there is inadequate \
+response within 1 hour [S3]."""
+
+
+def test_dose_guard_strips_the_leak_from_patient_specific_02():
+    from generation.answer import GUARD_NOTE, guard_patient_specific
+
+    p, removed = guard_patient_specific(parse_reply(LEAKED, 3), 3)
+    assert removed and "1-2 ml" in removed
+    assert p.status == "PATIENT_SPECIFIC" and dose_mentions(p.body) == []
+    assert p.body.startswith("I cannot advise on dose changes") and GUARD_NOTE in p.body
+    assert p.cited == []
+
+
+def test_dose_guard_replaces_an_opening_paragraph_that_itself_has_doses():
+    from generation.answer import guard_patient_specific
+
+    p, removed = guard_patient_specific(parse_reply("STATUS: PATIENT_SPECIFIC\n\nTry 2 mg more [S1].", 1), 1)
+    assert removed == ["2 mg"] and dose_mentions(p.body) == [] and "treating clinician" in p.body
+
+
+def test_dose_guard_leaves_other_replies_alone():
+    from generation.answer import guard_patient_specific
+
+    clean = parse_reply("STATUS: PATIENT_SPECIFIC\n\nI can't advise on this. Studies link freezing to OFF periods [S1].", 1)
+    answered = parse_reply("STATUS: ANSWERED\n\nThe dose was 100 mg [S1].", 1)
+    assert guard_patient_specific(clean, 1) == (clean, [])
+    assert guard_patient_specific(answered, 1) == (answered, [])
+
+
+def test_answer_records_what_the_guard_removed():
+    from generation.answer import answer
+
+    class LeakyLLM:
+        def complete(self, system, user):
+            return LEAKED, 1000, 100
+
+    hits = [type("H", (), dict(chunk_id=f"c{i}", pmcid="PMC1", title="t", section="s", label="", text="x"))()
+            for i in range(3)]
+    a = answer("How much should his dose go up?", lambda q, k: hits, LeakyLLM(), k=3)
+    assert a.dose_mentions == [] and "1-2 ml" in a.dose_guard and a.refused

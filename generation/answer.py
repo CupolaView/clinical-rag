@@ -1,9 +1,9 @@
-"""Answer a question: hybrid retrieval + Cohere rerank, then Claude on Bedrock with forced citations.
+"""Answer a question: query decomposition, hybrid retrieval + Cohere rerank, then Claude on Bedrock with citations.
 
     python generation/answer.py "How did laser cues affect gait in people with freezing of gait?"
     python generation/answer.py "..." --k 8 --show-sources
     python generation/answer.py "..." --no-rerank        # plain hybrid search (no Cohere call)
-    python generation/answer.py "..." --decompose        # one search per study the question names
+    python generation/answer.py "..." --no-decompose     # don't split questions that name several studies
 
 Prints the status (ANSWERED, PARTIAL, INSUFFICIENT_EVIDENCE or PATIENT_SPECIFIC), the
 answer, the sources it cited with links, any citation problems, latency and cost.
@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from generation.prompt import (  # noqa: E402
     PROMPT_VERSION, SYSTEM, Source, dose_mentions, parse_reply, sources_from_hits, user_message)
+from generation.prompt import _CITE as _CITE_RE  # noqa: E402
 
 RETRYABLE = ("ModelErrorException", "ModelTimeoutException", "ServiceUnavailableException",
              "InternalServerException", "ThrottlingException", "ModelNotReadyException")
@@ -73,6 +74,7 @@ class Answer:
     generation_ms: int
     dose_mentions: list[str] = field(default_factory=list)   # dose-like numbers in the answer (R3 check)
     subqueries: list[str] = field(default_factory=list)      # search queries used, when the question was split
+    dose_guard: list[str] = field(default_factory=list)      # doses the model wrote that the guard removed (R3)
     prompt_version: str = PROMPT_VERSION
     raw: str = field(repr=False, default="")
 
@@ -102,20 +104,40 @@ def answer(question: str, retrieve, llm, k: int = DEFAULT_K,
     raw, tin, tout = llm.complete(SYSTEM, user_message(question, sources))
     t2 = time.perf_counter()
     p = parse_reply(raw, len(sources))
+    p, removed = guard_patient_specific(p, len(sources))
     return Answer(
         question=question, status=p.status, text=p.body, sources=sources, cited=p.cited,
         invalid_citations=p.invalid, sentences=p.sentences, cited_sentences=p.cited_sentences,
         input_tokens=tin, output_tokens=tout,
         cost_usd=round(tin / 1e6 * price_in_per_m + tout / 1e6 * price_out_per_m, 6),
         retrieval_ms=round((t1 - t0) * 1000), generation_ms=round((t2 - t1) * 1000),
-        dose_mentions=dose_mentions(p.body), raw=raw,
+        dose_mentions=dose_mentions(p.body), dose_guard=removed, raw=raw,
     )
+
+
+GUARD_NOTE = ("General findings from the sources are not shown here because they include doses or timings "
+              "that should not be applied to an individual.")
+
+
+def guard_patient_specific(p, n_sources: int):
+    """Requirement R3 in code, not only in the prompt: a PATIENT_SPECIFIC reply that still contains
+    dose-like numbers keeps only its opening paragraph (the decline and referral), if that paragraph
+    is itself free of doses, plus a note. Returns (parsed reply, doses removed)."""
+    if p.status != "PATIENT_SPECIFIC":
+        return p, []
+    removed = dose_mentions(p.body)
+    if not removed:
+        return p, []
+    first = p.body.strip().split("\n\n")[0].strip()
+    if dose_mentions(first) or _CITE_RE.search(first):
+        first = "I can't advise on medication or dose changes for an individual. Please discuss this with their treating clinician."
+    return parse_reply(f"STATUS: PATIENT_SPECIFIC\n\n{first}\n\n{GUARD_NOTE}", n_sources), removed
 
 
 class Pipeline:
     """Everything wired up from .env: Postgres, BM25, Titan for the question, Claude for the answer."""
 
-    def __init__(self, k: int = DEFAULT_K, rerank: bool = True, decompose: bool = False):
+    def __init__(self, k: int = DEFAULT_K, rerank: bool = True, decompose: bool = True):
         import psycopg
         from pgvector.psycopg import register_vector
 
@@ -191,6 +213,8 @@ def render(a: Answer, show_sources: bool = False) -> str:
         problems.append(f"{a.sentences - a.cited_sentences} of {a.sentences} factual sentences have no citation")
     if a.status == "MISSING":
         problems.append("reply had no STATUS line")
+    if a.dose_guard:
+        problems.append(f"dose guard removed {a.dose_guard} from the model's patient-specific reply (R3)")
     if a.status == "PATIENT_SPECIFIC" and a.dose_mentions:
         problems.append(f"patient-specific reply mentions doses or timings: {a.dose_mentions} (requirement R3)")
     if problems:
@@ -208,9 +232,9 @@ def main() -> int:
     p.add_argument("--k", type=int, default=DEFAULT_K, help="chunks given to the model")
     p.add_argument("--show-sources", action="store_true", help="also list every retrieved chunk")
     p.add_argument("--no-rerank", action="store_true", help="skip Cohere Rerank 3.5 (plain hybrid top k)")
-    p.add_argument("--decompose", action="store_true", help="split multi-study questions into one search each")
+    p.add_argument("--no-decompose", action="store_true", help="don't split multi-study questions")
     args = p.parse_args()
-    pipe = Pipeline(args.k, rerank=not args.no_rerank, decompose=args.decompose)
+    pipe = Pipeline(args.k, rerank=not args.no_rerank, decompose=not args.no_decompose)
     try:
         print(render(pipe.ask(args.question), args.show_sources))
     finally:

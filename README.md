@@ -57,10 +57,14 @@ python retrieval/rerank.py "Which features were used to detect pre-FOG gait from
 python retrieval/decompose.py "In the study that ... and the study that ..., how many sensors ...?"   # see a split
 ```
 
-Answers and the end-to-end eval rerank hybrid search's top 50 with Cohere Rerank 3.5 before the top 8 go to
-Claude (`--no-rerank` turns it off). `--decompose` adds query decomposition: Claude Haiku splits a question
-that names several studies into one search query per study, each searched and reranked on its own, and the
-results are interleaved so every study gets a share of the top 8. Questions about one study are not split.
+Answers and the end-to-end eval use query decomposition and reranking by default. Claude Haiku splits a
+question that names several studies into one search query per study (questions about one study are not
+split); each query's hybrid top 50 is reranked by Cohere Rerank 3.5, and the lists, plus the original
+question's own list, are interleaved into the top 8 that go to Claude. `--no-decompose` and `--no-rerank`
+turn each off.
+
+Patient-specific replies never show doses (requirement R3): the prompt forbids them, and a code guard
+strips any dose-like numbers that get through, keeping only the decline and referral.
 
 Answer questions with cited sources (Week 3):
 

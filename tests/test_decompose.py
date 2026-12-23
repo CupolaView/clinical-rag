@@ -93,13 +93,13 @@ def test_without_reranker_uses_hybrid_per_query(monkeypatch):
     assert [h.chunk_id for h in hits] == [f"{Q}-0", "A-0", "B-0", f"{Q}-1"]
 
 
-def test_pipeline_defaults_rerank_on_and_decompose_off():
+def test_pipeline_defaults_rerank_and_decompose_on():
     import inspect
 
     from generation.answer import Pipeline
 
     params = inspect.signature(Pipeline.__init__).parameters
-    assert params["rerank"].default is True and params["decompose"].default is False
+    assert params["rerank"].default is True and params["decompose"].default is True
 
 
 def test_d2_prompt_is_versioned_and_uses_no_golden_questions():
